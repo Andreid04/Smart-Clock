@@ -50,6 +50,11 @@ log = "0.4"
 cyw43 = { version = "0.3.0", git = "https://github.com/embassy-rs/embassy", rev = "2e7a2b6", features = ["defmt", "firmware-logs"] }
 cyw43-pio = { version = "0.3.0", git = "https://github.com/embassy-rs/embassy", rev = "2e7a2b6", features = ["defmt"] }
 
+
+
+az="1.2.1"
+
+
 # Defmt support
 defmt = "0.3"
 defmt-rtt = "0.4"
@@ -112,7 +117,10 @@ embedded-sdmmc = "0.7.0"
 # Safely cast between byte slices and slices of another built-in fundamental number type.
 byte-slice-cast = { version = "1.2.0", default-features = false }
 ssd1306 = "0.10.0"
-
+tinybmp = "0.6.0"
+dht-embedded = "0.4.0"
+embedded-dht-rs = { version = "0.4.0", features = ["dht22"] }
+dht-sensor = "0.2"
 
 # This table is used to specify the member crates of this workspace.
 [workspace]
