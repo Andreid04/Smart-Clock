@@ -24,7 +24,7 @@ mod irqs;
 use core::cell::RefCell;
 
 use embassy_rp::{
-    gpio::{Flex, Input, Level, Output},
+    gpio::{Flex, Input, Level, Output, OutputOpenDrain},
     peripherals::*,
     spi::{Config, Spi},
 };
@@ -47,6 +47,17 @@ use ssd1306::{
     size::DisplaySize128x64,
     Ssd1306,
 };
+
+//second display
+
+
+use embassy_embedded_hal::shared_bus::blocking::spi::SpiDevice;
+use mipidsi::models::ST7735s;
+use mipidsi::options::{Orientation, Rotation};
+
+//sensor for temperature and humidity
+
+use embedded_dht_rs::dht22::Dht22;
 
 // const SOCK: usize = 4;
 // static RESOURCES: StaticCell<StackResources<SOCK>> = StaticCell::<StackResources<SOCK>>::new();
@@ -130,9 +141,203 @@ async fn main(_spawner: Spawner) {
  
      display.flush().unwrap();
  
-     let delay = Duration::from_secs(1);
-     loop {
-         Timer::after(delay).await;
-     }
+     //display nr 2
+
+    let miso1 = p.PIN_16;// fictiv
+    let mosi1 = p.PIN_19;
+    let clk1 = p.PIN_18;
+
+    let mut screen_config = embassy_rp::spi::Config::default();
+    screen_config.frequency = 32_000_000u32;
+    screen_config.phase = embassy_rp::spi::Phase::CaptureOnSecondTransition;
+    screen_config.polarity = embassy_rp::spi::Polarity::IdleHigh;
+
+    let screen_rst = Output::new(p.PIN_4, Level::Low);
+    let screen_dc = Output::new(p.PIN_3, Level::Low);// A0
+    let screen_cs = Output::new(p.PIN_2, Level::High);
+
+    let spi = Spi::new_blocking(p.SPI0, clk1, mosi1, miso1, screen_config);
+    let spi_bus: Mutex<NoopRawMutex, _> = Mutex::new(RefCell::new(spi));
+    let display_spi = SpiDevice::new(&spi_bus, screen_cs);
+
+    let di = SPIInterface::new(display_spi, screen_dc);
+    let mut screen = mipidsi::Builder::new(ST7735s, di)
+    .reset_pin(screen_rst)
+    .orientation(Orientation::new().rotate(Rotation::Deg90))
+    .init(&mut Delay)
+    .unwrap();
+
+    use embedded_graphics::{
+        mono_font::{ascii::FONT_7X13, MonoTextStyle},
+        text::Text,
+        pixelcolor::Rgb565,
+        prelude::*,
+        primitives::{
+            //PrimitiveStyle,
+             Rectangle, 
+             Line},
+        Drawable,
+    };
     
+    let style = MonoTextStyle::new(&FONT_7X13, Rgb565::WHITE);
+    let stylered = MonoTextStyle::new(&FONT_7X13, Rgb565::RED);
+    let styleblue = MonoTextStyle::new(&FONT_7X13, Rgb565::BLUE);
+
+    screen.clear(Rgb565::BLACK).unwrap();
+
+    //static text
+
+    Text::new("Temp.   :", Point::new(5, 10), stylered)
+        .draw(&mut screen)
+        .unwrap();
+
+    Text::new("Humidity:", Point::new(5, 30), styleblue)
+        .draw(&mut screen)
+        .unwrap();
+
+    // senzor dht22
+
+   let delay = Delay;
+
+   let od_for_dht22 = OutputOpenDrain::new(p.PIN_22, Level::High);
+   let mut dht22 = Dht22::new(od_for_dht22, delay);
+
+   use heapless::String;
+
+   const HISTORY_LEN: usize = 150; // 150 points wide
+
+    // Create two arrays to store the history
+    let mut TEMP_HISTORY: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
+    let mut HUM_HISTORY: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
+
+   loop {
+    Delay.delay_ms(5000);
+
+    match dht22.read() {
+        Ok(r) => {
+            info!("🌡️ Temp: {}°C, 💧 Humidity: {}%", r.temperature, r.humidity);
+
+    //clear display
+    //screen.clear(Rgb565::BLACK).unwrap();
+    if r.temperature <= 20.0{
+
+        Rectangle::new(Point::new(80, 0), Size::new(50, 50))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::BLUE))
+        .draw(&mut screen)
+        .unwrap();
+    }
+    else if r.temperature > 20.0 && r.temperature <= 27.0{
+
+        Rectangle::new(Point::new(80, 0), Size::new(50, 20))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::CSS_DARK_GREEN))
+        .draw(&mut screen)
+        .unwrap();
+    }
+    else{
+
+        Rectangle::new(Point::new(80, 0), Size::new(50, 20))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::RED))
+        .draw(&mut screen)
+        .unwrap();
+    }
+
+    //pt umiditate
+
+    if r.humidity <= 20.0{
+
+        Rectangle::new(Point::new(80, 20), Size::new(50, 50))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::RED))
+        .draw(&mut screen)
+        .unwrap();
+    }
+    else if r.humidity > 35.5 && r.humidity <= 55.5{
+
+        Rectangle::new(Point::new(80, 20), Size::new(50, 20))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::CSS_DARK_GREEN))
+        .draw(&mut screen)
+        .unwrap();
+    }
+    else{
+
+        Rectangle::new(Point::new(80, 20), Size::new(50, 20))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::RED))
+        .draw(&mut screen)
+        .unwrap();
+    }
+
+    //clean doar la grafic
+
+    Rectangle::new(Point::new(0, 40), Size::new(160, 88))
+        .into_styled(PrimitiveStyle::with_fill(Rgb565::CSS_GRAY))
+        .draw(&mut screen)
+        .unwrap();
+
+    let mut temp_text: String<16> = String::new();
+    let mut hum_text: String<16> = String::new();
+    core::fmt::write(&mut temp_text, format_args!("{} C",r.temperature)).unwrap();
+    core::fmt::write(&mut hum_text, format_args!("{} %",r.humidity)).unwrap();
+
+//write dinamic text
+
+    Text::new(&temp_text, Point::new(80, 10), style)
+        .draw(&mut screen)
+        .unwrap();
+
+    Text::new(&hum_text, Point::new(80, 30), style)
+        .draw(&mut screen)
+        .unwrap();
+
+    //grafice
+
+    for i in 0..HISTORY_LEN - 1 {
+        TEMP_HISTORY[i] = TEMP_HISTORY[i + 1];
+        HUM_HISTORY[i] = HUM_HISTORY[i + 1];
+    }
+    TEMP_HISTORY[HISTORY_LEN - 1] = r.temperature;
+    HUM_HISTORY[HISTORY_LEN - 1] = r.humidity;
+
+    let temp_color = Rgb565::RED;
+
+for x in 1..HISTORY_LEN {
+    let prev = { TEMP_HISTORY[x - 1] };
+    let curr = { TEMP_HISTORY[x] };
+
+    let y1 = 80 - ((prev * 1.3) as i32); // scale to fit nicely
+    let y2 = 80 - ((curr * 1.3) as i32);
+
+    Line::new(
+        Point::new((x - 1) as i32, y1),
+        Point::new(x as i32, y2),
+    )
+    .into_styled(PrimitiveStyle::with_stroke(temp_color, 2)) // thicker line
+    .draw(&mut screen)
+    .unwrap();
+}
+
+let hum_color = Rgb565::BLUE;
+
+for x in 1..HISTORY_LEN {
+    let prev =  { HUM_HISTORY[x - 1] };
+    let curr = { HUM_HISTORY[x] };
+
+    let y1 = 128 - ((prev * 0.8) as i32); // smaller scaling for humidity
+    let y2 = 128 - ((curr * 0.8) as i32);
+
+    Line::new(
+        Point::new((x - 1) as i32, y1),
+        Point::new(x as i32, y2),
+    )
+    .into_styled(PrimitiveStyle::with_stroke(hum_color, 2))
+    .draw(&mut screen)
+    .unwrap();
+}
+
+        }
+        Err(error) => {match error {
+            embedded_dht_rs::SensorError::ChecksumMismatch => warn!("DHT22 Checksum mismatch"),
+        }
+    }
+    
+}
+   }
 }
