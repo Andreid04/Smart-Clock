@@ -121,6 +121,7 @@ tinybmp = "0.6.0"
 dht-embedded = "0.4.0"
 embedded-dht-rs = { version = "0.4.0", features = ["dht22"] }
 dht-sensor = "0.2"
+chrono = { version = "0.4", default-features = false }
 
 # This table is used to specify the member crates of this workspace.
 [workspace]
@@ -137,4 +138,5 @@ rust-version = "1.85"
 edition = "2024"
 # Rust follows the concept of Semantic Versioning.
 version = "0.1.0"
+
 

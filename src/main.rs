@@ -7,31 +7,17 @@
 #![no_std]
 #![no_main]
 
-use embassy_executor::Spawner;
-use embassy_net::StackResources;
-use embassy_time::{Duration, Timer, Delay};
-use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
-
-// Use the logging macros provided by defmt.
-use defmt::*;
-
-// Import interrupts definition module
-mod irqs;
-
-//more imports
-
 use core::cell::RefCell;
-
+use defmt::*;
+use embassy_executor::Spawner;
 use embassy_rp::{
-    gpio::{Flex, Input, Level, Output, OutputOpenDrain},
+    gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull},
     peripherals::*,
     spi::{Config, Spi},
 };
-
 use embassy_sync::blocking_mutex::{raw::NoopRawMutex, Mutex};
-
-//for the graphics of the displays
+use embassy_time::{Delay, Instant,Duration};
+use embassy_time::Timer;
 use embedded_graphics::{
     mono_font::{ascii::{FONT_6X10, FONT_7X13}, MonoTextStyle},
     pixelcolor::BinaryColor,
@@ -40,13 +26,15 @@ use embedded_graphics::{
 };
 
 use display_interface_spi::SPIInterface;
-use embedded_hal_1::delay::DelayNs;
+use embedded_hal_1::delay::{self, DelayNs};
 use ssd1306::{
     prelude::*,
     rotation::DisplayRotation,
     size::DisplaySize128x64,
     Ssd1306,
 };
+
+use {defmt_rtt as _, panic_probe as _};
 
 //second display
 
@@ -55,93 +43,88 @@ use embassy_embedded_hal::shared_bus::blocking::spi::SpiDevice;
 use mipidsi::models::ST7735s;
 use mipidsi::options::{Orientation, Rotation};
 
-//sensor for temperature and humidity
+//humidity and temperature sensor
 
 use embedded_dht_rs::dht22::Dht22;
 
-// const SOCK: usize = 4;
-// static RESOURCES: StaticCell<StackResources<SOCK>> = StaticCell::<StackResources<SOCK>>::new();
+//clock and time sync
+
+use chrono::{NaiveDateTime, Timelike, Datelike};
+use embassy_rp::pwm::Config as ConfigPwm; 
+
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    // Get a handle to the RP's peripherals.
     let p = embassy_rp::init(Default::default());
 
-    // Init WiFi driver
-    //let (net_device, mut _control) = embassy_lab_utils::init_wifi!(&spawner, peripherals).await;
+    // SPI config
+    let mut config = Config::default();
+    config.frequency = 8_000_000;
+    config.phase = embassy_rp::spi::Phase::CaptureOnFirstTransition;
+    config.polarity = embassy_rp::spi::Polarity::IdleLow;
 
-    // Default config for dynamic IP address
-    //let config = embassy_net::Config::dhcpv4(Default::default());
+    // Blocking SPI instance
+    let spi = Spi::new_blocking(
+        p.SPI1,
+        p.PIN_10, // SCK D0 spi clock!!!!
+        p.PIN_11, // MOSI sda D1
+        p.PIN_24, // MISO (not used, just pass something)
+        config,
+    );
 
-    // Init network stack
-    //let _stack = embassy_lab_utils::init_network_stack(&spawner, net_device, &RESOURCES, config);
+    // Control pins
+    let dc = Output::new(p.PIN_12, Level::Low);    // DC
+    let mut rst = Output::new(p.PIN_13, Level::Low);   // RESET If you have multiple displays, you can share the RES line across all displays.
+    let cs = Output::new(p.PIN_14, Level::High);   // CS
 
-     // SPI config for first display(ssd1306 OLED)
+    // Mutex to wrap blocking SPI
+    let spi_bus: Mutex<NoopRawMutex, _> = Mutex::new(RefCell::new(spi));
+    let spi_dev = embassy_embedded_hal::shared_bus::blocking::spi::SpiDevice::new(&spi_bus, cs);
 
-     let mut config = Config::default();
-     config.frequency = 8_000_000;
-     config.phase = embassy_rp::spi::Phase::CaptureOnFirstTransition;
-     config.polarity = embassy_rp::spi::Polarity::IdleLow;
- 
-     // Blocking SPI instance
-     let spi = Spi::new_blocking(
-         p.SPI1,
-         p.PIN_10, // SCK D0 spi clock
-         p.PIN_11, // MOSI sda D1
-         p.PIN_24, // MISO (not used, just pass something)
-         config,
-     );
- 
-     // Control pins
-     let dc = Output::new(p.PIN_12, Level::Low);    // DC
-     let mut rst = Output::new(p.PIN_13, Level::Low);   // RESET If you have multiple displays, you can share the RES line across all displays.
-     let cs = Output::new(p.PIN_14, Level::High);   // CS
- 
-     // Mutex to wrap blocking SPI
-     let spi_bus: Mutex<NoopRawMutex, _> = Mutex::new(RefCell::new(spi));
-     let spi_dev = embassy_embedded_hal::shared_bus::blocking::spi::SpiDevice::new(&spi_bus, cs);
- 
-     rst.set_low();  // Assert reset
-     Delay.delay_ms(10_u32);   // Wait a bit
-     rst.set_high(); // Deassert reset
-     Delay.delay_ms(10_u32);   // Wait before continuing
- 
-     let di = SPIInterface::new(spi_dev, dc);
- 
-     // Initialize SSD1306 display
-     let mut display = Ssd1306::new(di, DisplaySize128x64, DisplayRotation::Rotate0)
-         .into_buffered_graphics_mode();
- 
-     //display.reset(&mut Delay).unwrap();
-     display.init().unwrap();
- 
-     // Draw something
-     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-     Text::new("Hello, display!", Point::new(0, 10), style)
-         .draw(&mut display)
-         .unwrap();
-     
- 
-     use embedded_graphics::primitives::{
+    rst.set_low();  // Assert reset
+    Delay.delay_ms(10_u32);   // Wait a bit
+    rst.set_high(); // Deassert reset
+    Delay.delay_ms(10_u32);   // Wait before continuing
+
+    let di = SPIInterface::new(spi_dev, dc);
+
+    // Init SSD1306 display
+    let mut display = Ssd1306::new(di, DisplaySize128x64, DisplayRotation::Rotate0)
+        .into_buffered_graphics_mode();
+
+    //display.reset(&mut Delay).unwrap();
+    display.init().unwrap();
+
+    // Draw something
+    // let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    // Text::new("Hello, display!", Point::new(0, 10), style)
+    //     .draw(&mut display)
+    //     .unwrap();
+    
+
+    use embedded_graphics::primitives::{
         Circle,
-        PrimitiveStyle
-    };
- 
-     Circle::new(Point::new(60, 20), 10)
-     .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
-     .draw(&mut display)
-     .unwrap();
-     
- 
-     Circle::new(Point::new(60, 50), 10)
-     .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
-     .draw(&mut display)
-     .unwrap();
-     
- 
-     display.flush().unwrap();
- 
-     //display nr 2
+         //PrimitiveStyle
+        };
+
+    // Circle::new(Point::new(60, 20), 10)
+    // .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+    // .draw(&mut display)
+    // .unwrap();
+    
+    // Circle::new(Point::new(60, 50), 10)
+    // .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+    // .draw(&mut display)
+    // .unwrap();
+
+    // display.flush().unwrap();
+
+    //clock and first display logic
+
+     let mut current_time = get_ntp_time().await.unwrap();
+     let mut seconds = 0u32;
+
+    //display nr 2
 
     let miso1 = p.PIN_16;// fictiv
     let mosi1 = p.PIN_19;
@@ -172,10 +155,7 @@ async fn main(_spawner: Spawner) {
         text::Text,
         pixelcolor::Rgb565,
         prelude::*,
-        primitives::{
-            //PrimitiveStyle,
-             Rectangle, 
-             Line},
+        primitives::{PrimitiveStyle, Rectangle, Line},
         Drawable,
     };
     
@@ -184,6 +164,7 @@ async fn main(_spawner: Spawner) {
     let styleblue = MonoTextStyle::new(&FONT_7X13, Rgb565::BLUE);
 
     screen.clear(Rgb565::BLACK).unwrap();
+    //println!("cleared");
 
     //static text
 
@@ -207,11 +188,75 @@ async fn main(_spawner: Spawner) {
    const HISTORY_LEN: usize = 150; // 150 points wide
 
     // Create two arrays to store the history
-    let mut TEMP_HISTORY: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
-    let mut HUM_HISTORY: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
+    let mut temph: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
+    let mut humh: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
+
 
    loop {
-    Delay.delay_ms(5000);
+    //Delay.delay_ms(1000);
+
+    let mut time_string: String<16> = String::new();
+    let mut date_string: String<30> = String::new();
+
+    //buttons gp6 1 and gp7 2, buzzer gp16
+
+    let mut button1 = Input::new(p.PIN_6, Pull::Up);
+    let mut button2 = Input::new(p.PIN_7, Pull::Up);
+
+    let mut pwm = Pwm::new_output(p.PWM_SLICE1, p.PIN_16, PwmConfig::default());
+
+    let alarm = Mutex::new(RefCell::new(AlarmTime { hour: 7, minute: 0, enabled: false }));
+    let mut alarm_state = AlarmSettingState::Normal;
+    let mut setting_alarm = false;
+
+    let mut alarm_text: String<32> = String::new();
+    
+    core::fmt::write(
+    &mut alarm_text,
+    format_args!("Alarm {:02}:{:02} [{}]", alarm.hour, alarm.minute, if alarm.enabled { "ON" } else { "OFF" }),
+    ).unwrap();
+
+Text::new(&alarm_text, Point::new(0, 40), style_oled).draw(&mut display).unwrap();
+
+    if alarm.enabled
+    && current_time.hour() == alarm.hour
+    && current_time.minute() == alarm.minute
+    && current_time.second() == 0
+{
+     for freq in [1000, 1500, 1200].iter().cycle().take(10) {
+        pwm.set_freq(*freq).unwrap();
+        pwm.enable();
+        Timer::after(Duration::from_millis(150)).await;
+        pwm.disable();
+        Timer::after(Duration::from_millis(100)).await;
+    }
+}
+
+    core::fmt::write(&mut time_string, format_args!("{:02}:{:02}:{:02}", current_time.hour(), current_time.minute(), current_time.second())).unwrap(); 
+    core::fmt::write(&mut date_string, format_args!("Date: {:02}/{:02}/{}", current_time.day(), current_time.month(), current_time.year())).unwrap();   
+    
+        let style_oled = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+        let style_oled2 = MonoTextStyle::new(&FONT_7X13, BinaryColor::On);
+        display.clear(BinaryColor::Off).unwrap(); // Clear entire display or just region if needed
+
+        // Draw time and date
+        Text::new(&date_string, Point::new(10, 10), style_oled).draw(&mut display).unwrap();
+        Text::new(&time_string, Point::new(10, 30), style_oled2).draw(&mut display).unwrap();
+
+        display.flush().unwrap();
+
+        // Wait for 1 second
+        Timer::after(Duration::from_millis(500)).await;
+        current_time = current_time + chrono::Duration::seconds(1);
+        seconds += 1;
+
+        // Re-sync every 2 hours (7200 seconds)
+        if seconds >= 7200 {
+            if let Some(new_time) = try_sync_time().await {
+                current_time = new_time;
+                seconds = 0;
+            }
+        }
 
     match dht22.read() {
         Ok(r) => {
@@ -287,23 +332,23 @@ async fn main(_spawner: Spawner) {
         .draw(&mut screen)
         .unwrap();
 
-    //grafice
+    //graphs for temperature and humidity
 
     for i in 0..HISTORY_LEN - 1 {
-        TEMP_HISTORY[i] = TEMP_HISTORY[i + 1];
-        HUM_HISTORY[i] = HUM_HISTORY[i + 1];
+        temph[i] = temph[i + 1];
+        humh[i] = humh[i + 1];
     }
-    TEMP_HISTORY[HISTORY_LEN - 1] = r.temperature;
-    HUM_HISTORY[HISTORY_LEN - 1] = r.humidity;
+    temph[HISTORY_LEN - 1] = r.temperature;
+    humh[HISTORY_LEN - 1] = r.humidity;
 
     let temp_color = Rgb565::RED;
 
 for x in 1..HISTORY_LEN {
-    let prev = { TEMP_HISTORY[x - 1] };
-    let curr = { TEMP_HISTORY[x] };
+    let prev = { temph[x - 1] };
+    let curr = { temph[x] };
 
-    let y1 = 80 - ((prev * 1.3) as i32); // scale to fit nicely
-    let y2 = 80 - ((curr * 1.3) as i32);
+    let y1 = 80 - (((prev-5.0) * 1.3) as i32); // scale to fit nicely
+    let y2 = 80 - (((curr-5.0) * 1.3) as i32);
 
     Line::new(
         Point::new((x - 1) as i32, y1),
@@ -317,11 +362,11 @@ for x in 1..HISTORY_LEN {
 let hum_color = Rgb565::BLUE;
 
 for x in 1..HISTORY_LEN {
-    let prev =  { HUM_HISTORY[x - 1] };
-    let curr = { HUM_HISTORY[x] };
+    let prev =  { humh[x - 1] };
+    let curr = { humh[x] };
 
-    let y1 = 128 - ((prev * 0.8) as i32); // smaller scaling for humidity
-    let y2 = 128 - ((curr * 0.8) as i32);
+    let y1 = 128 - (((prev) * 0.8) as i32); // smaller scaling for humidity while also dropping 5 pixels from the graph
+    let y2 = 128 - (((curr) * 0.8) as i32);
 
     Line::new(
         Point::new((x - 1) as i32, y1),
@@ -338,6 +383,21 @@ for x in 1..HISTORY_LEN {
         }
     }
     
+    }
+println!("reached end for");
 }
-   }
+
+}
+
+async fn get_ntp_time() -> Option<NaiveDateTime> {
+    // Simulate getting time from NTP server
+    Some(
+        chrono::NaiveDate::from_ymd_opt(2025, 5, 10)?
+            .and_hms_opt(12, 0, 0)?
+    )
+}
+
+async fn try_sync_time() -> Option<NaiveDateTime> {
+    // Try re-syncing the time (e.g., from HTTP or NTP)
+    get_ntp_time().await
 }
