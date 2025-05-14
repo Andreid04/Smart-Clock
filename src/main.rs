@@ -17,7 +17,7 @@ use embassy_sync::blocking_mutex::{raw::NoopRawMutex, Mutex};
 use embassy_time::{Delay, Instant,Duration};
 use embassy_time::Timer;
 use embedded_graphics::{
-    mono_font::{ascii::{FONT_6X10, FONT_7X13}, MonoTextStyle},
+    mono_font::{ascii::{FONT_6X10, FONT_7X13, FONT_9X15}, MonoTextStyle},
     pixelcolor::BinaryColor,
     prelude::*,
     text::Text,
@@ -51,6 +51,7 @@ use embedded_dht_rs::dht22::Dht22;
 use chrono::{NaiveDateTime, Timelike, Datelike};
 use embassy_rp::pwm::Config as ConfigPwm; 
 
+#[derive(PartialEq)]
 enum AlarmSettingState {
     Normal,
     SetHour,
@@ -203,7 +204,7 @@ async fn main(_spawner: Spawner) {
 
     //configure pwm for buzzer and buttons for alarm:
 
-    let mut config: ConfigPwm = Default::default();
+    let config: ConfigPwm = Default::default();
     //config.top = 4687; //for 500hz 150 000 000 / 64*freq in hz
     //config.divider= 64_i32.to_fixed();
 
@@ -216,22 +217,30 @@ async fn main(_spawner: Spawner) {
     
     buzzer.set_config(&config);
 
-    let mut button1 = Input::new(p.PIN_6, Pull::Up);
-    let mut button2 = Input::new(p.PIN_7, Pull::Up);
+    let mut b1 = Input::new(p.PIN_6, Pull::Up);
+    let mut b2 = Input::new(p.PIN_7, Pull::Up);
 
     //set alarm
 
-    let alarm=AlarmTime { hour: 12, minute: 0, enabled: true };
-    let alarm_state = AlarmSettingState::Normal;
-    let setting_alarm = false;
+    let mut alarm=AlarmTime { hour: 12, minute: 1, enabled: false };
+    let mut state = AlarmSettingState::Normal;
+    //let setting_alarm = false;
 
     let style_oled = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    let style_oled2 = MonoTextStyle::new(&FONT_7X13, BinaryColor::On);
+    let style_oled2 = MonoTextStyle::new(&FONT_9X15, BinaryColor::On);
+    
+    //update time based on actual elapsed time in the loop
+    let mut last_update = Instant::now();
 
    loop {
+
+    let now = Instant::now();
+    let elapsed = now - last_update;
+
     //Delay.delay_ms(1000);
     //buttons logic for changing the alarm de adaugat!!!!
-
+     
+    let mut mode_text: String<32> = String::new();
     let mut alarm_text: String<32> = String::new();
     let mut time_string: String<16> = String::new();
     let mut date_string: String<30> = String::new();
@@ -242,6 +251,37 @@ async fn main(_spawner: Spawner) {
 
     Text::new(&alarm_text, Point::new(10, 50), style_oled).draw(&mut display).unwrap();
 
+    if state != AlarmSettingState::Normal {
+        match state {
+            AlarmSettingState::SetHour => core::fmt::write(&mut mode_text, format_args!("Set Hour")).unwrap(),
+            AlarmSettingState::SetMinute => core::fmt::write(&mut mode_text, format_args!("Set Minute")).unwrap(),
+            AlarmSettingState::SetEnabled => core::fmt::write(&mut mode_text, format_args!("Toggle Alarm ON/OFF")).unwrap(),
+            _ => {}
+            }
+        }
+    if !mode_text.is_empty() {
+            Text::new(&mut mode_text, Point::new(10, 60), style_oled).draw(&mut display).unwrap();
+            }
+    
+     // Process buttons after select
+        if b1.is_low() {
+            state = match state {
+                AlarmSettingState::Normal => AlarmSettingState::SetHour,
+                AlarmSettingState::SetHour => AlarmSettingState::SetMinute,
+                AlarmSettingState::SetMinute => AlarmSettingState::SetEnabled,
+                AlarmSettingState::SetEnabled => AlarmSettingState::Normal,
+            };
+        }
+
+        if b2.is_low() {
+            match state {
+                AlarmSettingState::SetHour => alarm.hour = (alarm.hour + 1) % 24,
+                AlarmSettingState::SetMinute => alarm.minute = (alarm.minute + 1) % 60,
+                AlarmSettingState::SetEnabled => alarm.enabled = !alarm.enabled,
+                _ => {}
+            }
+        }
+
     if alarm.enabled
     && current_time.hour() == alarm.hour
     && current_time.minute() == alarm.minute
@@ -250,14 +290,11 @@ async fn main(_spawner: Spawner) {
         play_tone(&mut buzzer, 50, 1000).await;
         play_tone(&mut buzzer, 100, 1000).await;
         play_tone(&mut buzzer, 200, 1000).await;
-        current_time = current_time + chrono::Duration::seconds(3);
+        //current_time = current_time + chrono::Duration::seconds(3);
     }
 
     core::fmt::write(&mut time_string, format_args!("{:02}:{:02}:{:02}", current_time.hour(), current_time.minute(), current_time.second())).unwrap(); 
     core::fmt::write(&mut date_string, format_args!("Date: {:02}/{:02}/{}", current_time.day(), current_time.month(), current_time.year())).unwrap();   
-    
-
-        //display.clear(BinaryColor::Off).unwrap();
 
         // Draw time and date on the screen
         Text::new(&date_string, Point::new(10, 10), style_oled).draw(&mut display).unwrap();
@@ -265,13 +302,14 @@ async fn main(_spawner: Spawner) {
 
         display.flush().unwrap();
 
-        // Wait for 1 second
+        //add a delay
         Timer::after(Duration::from_millis(400)).await;
-        current_time = current_time + chrono::Duration::seconds(1);
-        seconds += 1;
+
+        current_time += chrono::Duration::milliseconds(elapsed.as_millis() as i64);
+        last_update = now;
 
         // Re-sync every 2 hours (7200 seconds)
-        if seconds >= 7200 {
+        if now.duration_since(last_update).as_secs() >= 7200 {
             if let Some(new_time) = try_sync_time().await {
                 current_time = new_time;
                 seconds = 0;
