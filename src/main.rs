@@ -11,9 +11,7 @@ use core::cell::RefCell;
 use defmt::*;
 use embassy_executor::Spawner;
 use embassy_rp::{
-    gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull},
-    peripherals::*,
-    spi::{Config, Spi},
+    gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull}, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
 };
 use embassy_sync::blocking_mutex::{raw::NoopRawMutex, Mutex};
 use embassy_time::{Delay, Instant,Duration};
@@ -27,6 +25,7 @@ use embedded_graphics::{
 
 use display_interface_spi::SPIInterface;
 use embedded_hal_1::delay::{self, DelayNs};
+use fixed::traits::ToFixed;
 use ssd1306::{
     prelude::*,
     rotation::DisplayRotation,
@@ -52,6 +51,17 @@ use embedded_dht_rs::dht22::Dht22;
 use chrono::{NaiveDateTime, Timelike, Datelike};
 use embassy_rp::pwm::Config as ConfigPwm; 
 
+enum AlarmSettingState {
+    Normal,
+    SetHour,
+    SetMinute,
+    SetEnabled,
+}
+struct AlarmTime {
+    hour: u32,
+    minute: u32,
+    enabled: bool,
+}
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -102,10 +112,10 @@ async fn main(_spawner: Spawner) {
     //     .unwrap();
     
 
-    use embedded_graphics::primitives::{
-        Circle,
+    //use embedded_graphics::primitives::{
+         //Circle,
          //PrimitiveStyle
-        };
+        //};
 
     // Circle::new(Point::new(60, 20), 10)
     // .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
@@ -176,7 +186,7 @@ async fn main(_spawner: Spawner) {
         .draw(&mut screen)
         .unwrap();
 
-    // senzor dht22
+    // senzor dht22 and tep. + humidity graphs:
 
    let delay = Delay;
 
@@ -191,62 +201,72 @@ async fn main(_spawner: Spawner) {
     let mut temph: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
     let mut humh: [f32; HISTORY_LEN] = [0.0; HISTORY_LEN];
 
+    //configure pwm for buzzer and buttons for alarm:
 
-   loop {
-    //Delay.delay_ms(1000);
+    let mut config: ConfigPwm = Default::default();
+    //config.top = 4687; //for 500hz 150 000 000 / 64*freq in hz
+    //config.divider= 64_i32.to_fixed();
 
-    let mut time_string: String<16> = String::new();
-    let mut date_string: String<30> = String::new();
+    //buttons gp6 1 and gp7 2, buzzer gp17
 
-    //buttons gp6 1 and gp7 2, buzzer gp16
+    let mut buzzer = Pwm::new_output_a(
+        p.PWM_SLICE2, 
+        p.PIN_20, 
+        config.clone());
+    
+    buzzer.set_config(&config);
 
     let mut button1 = Input::new(p.PIN_6, Pull::Up);
     let mut button2 = Input::new(p.PIN_7, Pull::Up);
 
-    let mut pwm = Pwm::new_output(p.PWM_SLICE1, p.PIN_16, PwmConfig::default());
+    //set alarm
 
-    let alarm = Mutex::new(RefCell::new(AlarmTime { hour: 7, minute: 0, enabled: false }));
-    let mut alarm_state = AlarmSettingState::Normal;
-    let mut setting_alarm = false;
+    let alarm=AlarmTime { hour: 12, minute: 0, enabled: true };
+    let alarm_state = AlarmSettingState::Normal;
+    let setting_alarm = false;
+
+    let style_oled = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    let style_oled2 = MonoTextStyle::new(&FONT_7X13, BinaryColor::On);
+
+   loop {
+    //Delay.delay_ms(1000);
+    //buttons logic for changing the alarm de adaugat!!!!
 
     let mut alarm_text: String<32> = String::new();
-    
-    core::fmt::write(
-    &mut alarm_text,
-    format_args!("Alarm {:02}:{:02} [{}]", alarm.hour, alarm.minute, if alarm.enabled { "ON" } else { "OFF" }),
-    ).unwrap();
+    let mut time_string: String<16> = String::new();
+    let mut date_string: String<30> = String::new();
 
-Text::new(&alarm_text, Point::new(0, 40), style_oled).draw(&mut display).unwrap();
+    display.clear(BinaryColor::Off).unwrap();
+
+    core::fmt::write(&mut alarm_text, format_args!("Alarm: {:02}:{:02} [{}]", alarm.hour, alarm.minute, if alarm.enabled { "ON" } else { "OFF" })).unwrap();
+
+    Text::new(&alarm_text, Point::new(10, 50), style_oled).draw(&mut display).unwrap();
 
     if alarm.enabled
     && current_time.hour() == alarm.hour
     && current_time.minute() == alarm.minute
     && current_time.second() == 0
-{
-     for freq in [1000, 1500, 1200].iter().cycle().take(10) {
-        pwm.set_freq(*freq).unwrap();
-        pwm.enable();
-        Timer::after(Duration::from_millis(150)).await;
-        pwm.disable();
-        Timer::after(Duration::from_millis(100)).await;
+    {
+        play_tone(&mut buzzer, 50, 1000).await;
+        play_tone(&mut buzzer, 100, 1000).await;
+        play_tone(&mut buzzer, 200, 1000).await;
+        current_time = current_time + chrono::Duration::seconds(3);
     }
-}
 
     core::fmt::write(&mut time_string, format_args!("{:02}:{:02}:{:02}", current_time.hour(), current_time.minute(), current_time.second())).unwrap(); 
     core::fmt::write(&mut date_string, format_args!("Date: {:02}/{:02}/{}", current_time.day(), current_time.month(), current_time.year())).unwrap();   
     
-        let style_oled = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-        let style_oled2 = MonoTextStyle::new(&FONT_7X13, BinaryColor::On);
-        display.clear(BinaryColor::Off).unwrap(); // Clear entire display or just region if needed
 
-        // Draw time and date
+        //display.clear(BinaryColor::Off).unwrap();
+
+        // Draw time and date on the screen
         Text::new(&date_string, Point::new(10, 10), style_oled).draw(&mut display).unwrap();
         Text::new(&time_string, Point::new(10, 30), style_oled2).draw(&mut display).unwrap();
 
         display.flush().unwrap();
 
         // Wait for 1 second
-        Timer::after(Duration::from_millis(500)).await;
+        Timer::after(Duration::from_millis(400)).await;
         current_time = current_time + chrono::Duration::seconds(1);
         seconds += 1;
 
@@ -400,4 +420,15 @@ async fn get_ntp_time() -> Option<NaiveDateTime> {
 async fn try_sync_time() -> Option<NaiveDateTime> {
     // Try re-syncing the time (e.g., from HTTP or NTP)
     get_ntp_time().await
+}
+
+async fn play_tone(pwm: &mut Pwm<'_>, freq: u32, duration_ms: u64) {
+    let clock = 150_000_000u32;
+    let top = clock / freq;
+    let mut config: ConfigPwm = Default::default();
+    config.top=top as u16;
+    pwm.set_config(&config);
+    let _ = pwm.set_duty_cycle_percent(50);
+    Timer::after(Duration::from_millis(duration_ms)).await;
+    let _ = pwm.set_duty_cycle_fully_off();
 }
