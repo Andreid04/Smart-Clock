@@ -8,8 +8,10 @@
 #![no_main]
 
 use core::cell::RefCell;
+use cyw43_pio::PioSpi;
 use defmt::*;
 use embassy_executor::Spawner;
+use embassy_net::{tcp::TcpSocket, StackResources};
 use embassy_rp::{
     gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull}, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
 };
@@ -32,6 +34,7 @@ use ssd1306::{
     size::DisplaySize128x64,
     Ssd1306,
 };
+use static_cell::StaticCell;
 
 use {defmt_rtt as _, panic_probe as _};
 
@@ -51,6 +54,10 @@ use embedded_dht_rs::dht22::Dht22;
 use chrono::{NaiveDateTime, Timelike, Datelike};
 use embassy_rp::pwm::Config as ConfigPwm; 
 
+//wifi
+const SOCK: usize = 4;
+static RESOURCES: StaticCell<StackResources<SOCK>> = StaticCell::<StackResources<SOCK>>::new();
+
 #[derive(PartialEq)]
 enum AlarmSettingState {
     Normal,
@@ -64,9 +71,30 @@ struct AlarmTime {
     enabled: bool,
 }
 
+#[embassy_executor::task]
+async fn wifi_task(runner: cyw43::Runner<'static, Output<'static>, PioSpi<'static, PIO0, 0, DMA_CH0>>) -> ! {
+    runner.run().await
+}
+
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
+
+    // Init WiFi driver
+    let (net_device, mut _control) = embassy_lab_utils::init_wifi!(&spawner, p).await;
+
+    // Default config for dynamic IP address
+    let netconfig = embassy_net::Config::dhcpv4(Default::default());
+    
+    // Init network stack
+    let stack = embassy_lab_utils::init_network_stack(&spawner, net_device, &RESOURCES, netconfig);
+
+    let mut rx_buffer = [0; 48];
+    let mut tx_buffer = [0; 48];
+    let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
+    socket.set_timeout(None);
+
+
 
     // SPI config
     let mut config = Config::default();
@@ -79,11 +107,11 @@ async fn main(_spawner: Spawner) {
         p.SPI1,
         p.PIN_10, // SCK D0 spi clock!!!!
         p.PIN_11, // MOSI sda D1
-        p.PIN_24, // MISO (not used, just pass something)
+        p.PIN_28, // MISO (not used, just pass something)
         config,
     );
 
-    // Control pins
+    // Control pins fo ssd1306
     let dc = Output::new(p.PIN_12, Level::Low);    // DC
     let mut rst = Output::new(p.PIN_13, Level::Low);   // RESET If you have multiple displays, you can share the RES line across all displays.
     let cs = Output::new(p.PIN_14, Level::High);   // CS
@@ -106,34 +134,10 @@ async fn main(_spawner: Spawner) {
     //display.reset(&mut Delay).unwrap();
     display.init().unwrap();
 
-    // Draw something
-    // let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    // Text::new("Hello, display!", Point::new(0, 10), style)
-    //     .draw(&mut display)
-    //     .unwrap();
-    
-
-    //use embedded_graphics::primitives::{
-         //Circle,
-         //PrimitiveStyle
-        //};
-
-    // Circle::new(Point::new(60, 20), 10)
-    // .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
-    // .draw(&mut display)
-    // .unwrap();
-    
-    // Circle::new(Point::new(60, 50), 10)
-    // .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
-    // .draw(&mut display)
-    // .unwrap();
-
-    // display.flush().unwrap();
-
     //clock and first display logic
 
      let mut current_time = get_ntp_time().await.unwrap();
-     let mut seconds = 0u32;
+     //let mut seconds = 0u32;
 
     //display nr 2
 
@@ -231,6 +235,9 @@ async fn main(_spawner: Spawner) {
     
     //update time based on actual elapsed time in the loop
     let mut last_update = Instant::now();
+    let mut last_sync = Instant::now();
+
+    //use rtc to update the clock!!!!
 
    loop {
 
@@ -248,7 +255,6 @@ async fn main(_spawner: Spawner) {
     display.clear(BinaryColor::Off).unwrap();
 
     core::fmt::write(&mut alarm_text, format_args!("Alarm: {:02}:{:02} [{}]", alarm.hour, alarm.minute, if alarm.enabled { "ON" } else { "OFF" })).unwrap();
-
     Text::new(&alarm_text, Point::new(10, 50), style_oled).draw(&mut display).unwrap();
 
     if state != AlarmSettingState::Normal {
@@ -305,14 +311,11 @@ async fn main(_spawner: Spawner) {
         //add a delay
         Timer::after(Duration::from_millis(400)).await;
 
-        current_time += chrono::Duration::milliseconds(elapsed.as_millis() as i64);
-        last_update = now;
-
         // Re-sync every 2 hours (7200 seconds)
-        if now.duration_since(last_update).as_secs() >= 7200 {
-            if let Some(new_time) = try_sync_time().await {
+        if now.duration_since(last_sync).as_secs() >= 7200 {
+            if let Some(new_time) = get_ntp_time().await {
                 current_time = new_time;
-                seconds = 0;
+                last_sync=Instant::now();
             }
         }
 
@@ -405,8 +408,8 @@ for x in 1..HISTORY_LEN {
     let prev = { temph[x - 1] };
     let curr = { temph[x] };
 
-    let y1 = 80 - (((prev-5.0) * 1.3) as i32); // scale to fit nicely
-    let y2 = 80 - (((curr-5.0) * 1.3) as i32);
+    let y1 = 75 - (((prev-5.0) * 1.3) as i32); // scale to fit nicely
+    let y2 = 75 - (((curr-5.0) * 1.3) as i32);
 
     Line::new(
         Point::new((x - 1) as i32, y1),
@@ -442,15 +445,20 @@ for x in 1..HISTORY_LEN {
     }
     
     }
-println!("reached end for");
+
+    //update clock timer
+    current_time += chrono::Duration::milliseconds(elapsed.as_millis() as i64);
+    last_update = now;
+
+    println!("reached end for");
 }
 
 }
 
 async fn get_ntp_time() -> Option<NaiveDateTime> {
-    // Simulate getting time from NTP server
+    // get time from HTTP server
     Some(
-        chrono::NaiveDate::from_ymd_opt(2025, 5, 10)?
+        chrono::NaiveDate::from_ymd_opt(2025, 5, 15)?
             .and_hms_opt(12, 0, 0)?
     )
 }
