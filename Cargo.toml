@@ -54,7 +54,6 @@ cyw43-pio = { version = "0.3.0", git = "https://github.com/embassy-rs/embassy", 
 
 az="1.2.1"
 
-
 # Defmt support
 defmt = "0.3"
 defmt-rtt = "0.4"
