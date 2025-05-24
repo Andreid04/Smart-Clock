@@ -3,101 +3,55 @@
 # Smart Clock
 A smart clock with an alarm, display, web control and temperature/humidity monitoring.
 
-:::info 
+## Description and functionality
 
-**Author**: Dumitrescu Andrei-Bogdan \
-**GitHub Project Link**: https://github.com/UPB-PMRust-Students/project-Andreid04
+This project is built using the Raspberry Pi Pico 2W, capable of displaying the current time and date on a small OLED display, and live temperature/humidity data on another small LCD display that also shows a real-time graph of both temperature and humidity. The current temperature and humidity also change color depending on their value. 
 
-:::
+The device fetches accurate time from the internet / local hosted website every 2 hours, and offers a web interface for synchronizing the clcok and monitoring the temperature/humidity data over a longer period of time. Alarms can be heard through an active buzzer placed on the breadboard producing 3 different pithed sounds over the span of 3 seconds.
 
-## Description
+A user can set an alarm by using the 2 buttons present near the screen that shows the time. The first button is used to enter/exit alarm modes:
+- default: nothing alarm related appears on the screen
+- set hour: sets the alarm hour
+- set minute: sets the alarm minute at which it will trigger
+- toggle alarm on/off: if off the alarm will not be triggered at the specified time
 
-This project is built using the Raspberry Pi Pico 2W, capable of displaying the current time and date on a small OLED display, and live temperature/humidity data on another small LCD display that also shows a real-time graph of both temperature and humidity. The current temperature and humidity also change color depending on their value. The device fetches accurate time from the internet every 3 to 6 hours, and offers a web interface for setting alarms. Alarms can be heard through a passive buzzer placed on the breadboard.
-
-
-## Motivation
-
-I always wanted a machine that sits on my desk and keeps track of time and schedule related stuff while also offering information about what is happening in the air of my room(humidity and temperature). I wanted a fully customizable clock that is also "smart" but i could not find anything that i like in a store. So i decided to take this opportunity and create the smart clock that i wanted with full customizability and pleasent looking OLED and LCD displays for a fraction of the price of a similar clock bought from the internet.
 
 ## Architecture 
-
- <!-- include the power supply and a small description on how it works  images:1024x768 -->
 
 ### General Schematic
 
 ![schema](./images/smart-clock.webp)
+
+### KiCad Schematic
+
+![kicad](./images/kicad_schematic.svg)
 
 ### Components overview
 
 - **Microcontroller**
     - The Raspberry Pi Pico 2W microcontroller handles the data from the sensor and the web interface in order to active an alarm, show and update information on the screens 
 - **Sensor service**
-    - polls DHT22 for temperature & humidity every 2 seconds and writes the data to the LCD display, updating the graphs in real time
+    - polls DHT22 for temperature & humidity approximately every 1 second and writes the data to the LCD display, updating the graphs in real time
 - **Clock Service**
-    - fetches the exact time from the internet every 6h and keeps local RTC synced
+    - fetches the exact time from the internet every 2h and keeps local RTC synced
 - **Alarm Handler**
-    - creates and triggers the alarm created by the user 
+    - creates and triggers the alarm created by the user
 - **Display units**
     - The OLED display shows the clock, alarms and the date 
     - The LCD display is used for temperature and humidity monitoring and their respective graphs
 
-
-## Log
-
-<!-- write your progress here every week -->
-
-### Week 5 - 11 May
-
-- Set up ST7735 lcd and SSD1306 oled displays with embedded-graphics  
-- Drew dynamic temperature/humidity graphs and live colored changes if values are between a known good range
-
-![progress1](/images/mai1.webp)
-
-### Week 12 - 18 May
- 
-### Week 19 - 25 May
-
 ## Hardware
 
-- **2x Raspberry Pi Pico 2W** (one acts as a debugger): The brains of the smart clock. It supports the wi-fi interface for sending and receiving data from an external device
+- **2x Raspberry Pi Pico 2W** (one acts as a debugger): The brains of the smart clock. It supports the wi-fi interface for sending and receiving data from an external device.
 - **Breadboard + jumper wires**  
-- **ST7735 TFT LCD display (SPI)**: acts as a colored screen for displaying the temperature and humidity info, their graphs and color mapping if the paramters are healthy or not(green, yellow and red)  
-- **SSD1306 OLED (secondary SPI display)**: used for displaying the clock, the date and the alarms
-- **DHT22 (temperature + humidity sensor)**: used for monitoring the temperature and humidity of the air with the help 
-- **Passive buzzer + resistor (GPIO controlled)**: a buzzer that is controlled through PWM on a PWM capable GPIO pin(15)
+- **ST7735 TFT LCD display (SPI)**: acts as a colored screen for displaying the temperature and humidity info, their graphs and color mapping if the paramters are healthy or not(green, yellow and red).
+- **SSD1306 OLED (secondary SPI display)**: used for displaying the clock, the date and the alarms as well as their status [ON/OFF].
+- **DHT22 (temperature + humidity sensor)**: used for monitoring the temperature and humidity of the air with the help. 
+- **Active buzzer + resistor (GPIO controlled)**: a buzzer that is controlled through PWM on a PWM capable GPIO pin(20).
 - **12V power supply** terminated to a barrel jack feeding the HW131 power supply that outputs regulated 3.3V and 5V DC. (I only use 3.3V for this project).
+- **2x buttons with resistors** for setting an alarm on the clock. Both buttons are connected to the 3.3v rail with 10k ohms pull-up resistors.
 
-![hw1](/images/hw1.webp)
-
-### Schematics
-
-KiCAD schematic
-
-![kicad](./images/kicad_schematic.svg)
-
-
-### Bill of Materials
-
-<!-- Fill out this table with all the hardware components that you might need.
-
-The format is 
-```
-| [Device](link://to/device) | This is used ... | [price](link://to/store) |
-
-```
-
--->
-
-| Device | Usage | Price |
-|--------|--------|-------|
-| [Raspberry Pi Pico 2W](https://www.raspberrypi.com/documentation/microcontrollers/raspberry-pi-pico.html) | The microcontroller | [40 RON](https://www.optimusdigital.ro/ro/placi-raspberry-pi/13327-raspberry-pi-pico-2-w.html) |
-| [DHT22 Sensor](https://www.optimusdigital.ro/ro/senzori-senzori-de-temperatura/1449-modul-senzor-de-temperatura-i-umiditate-dht22.html)         | Temp & humidity monitoring  | [23 RON](https://www.optimusdigital.ro/ro/senzori-senzori-de-temperatura/1449-modul-senzor-de-temperatura-i-umiditate-dht22.html)  |
-| [ST7735 LCD](https://www.optimusdigital.ro/ro/optoelectronice-lcd-uri/1311-modul-lcd-spi-de-18-128x160.html)         | Color display 160x128  1.8'     | [29 RON](https://www.optimusdigital.ro/ro/optoelectronice-lcd-uri/1311-modul-lcd-spi-de-18-128x160.html)  |
-| [Passive Buzzer](https://www.optimusdigital.ro/ro/audio-buzzere/634-buzzer-pasiv-de-5-v.html)         | Alarm feedback      | [2 RON](https://www.optimusdigital.ro/ro/audio-buzzere/634-buzzer-pasiv-de-5-v.html)   |
-| [Kit Breadboard + wires + HW131 power supply](https://done.land/tools/breadboard/powersupply/hw-131/)   | Prototyping setup and 3.3/5V PSU | [22 RON](https://www.optimusdigital.ro/ro/kituri/2222-kit-breadboard-hq-830-p.html)  |
-| [SSD1306 OLED](https://github.com/rickkas7/SSD1306-tutorial)          | Secondary text display for clock and alarms    | [24 RON](https://www.optimusdigital.ro/ro/optoelectronice-lcd-uri/194-oled-096-.html)  |
-
-
+![harware_image](/images/harware_image.webp)
 
 
 ## Software
@@ -109,12 +63,16 @@ The format is
 | [embedded_graphics](https://github.com/embedded-graphics/embedded-graphics) | 2D graphics library that is minimal in used resources | Used for writing and drawing to the display |
 | [embedded_hal](https://github.com/rust-embedded/embedded-hal)        | Abstraction layer for MCU drivers | Interfaces for all peripherals  |
 | [embedded_dht_rs](https://github.com/rust-dd/embedded-dht-rs)       | Temperature/humidity sensor crate | For controlling and reading data from the DHT22 sensor |
+| [pwm](https://docs.embassy.dev/embassy-rp/git/rp235xb/pwm/index.html)       | PWM module | For controlling the active buzzer on a precise tone in HZ |
+| [cyw43](https://docs.rs/cyw43/latest/cyw43/)       | Driver for the CYW43 Wi-Fi chip on the Pico W | Support for wi-fi station mode and AP mode as well as bluetooth support |
+| [heapless](https://github.com/rust-dd/embedded-dht-rs)       | Fixed-capacity collections for no_std | Used for String buffers and messaging, can be instantiated in a static variable|
+| [embassy_net](https://docs.embassy.dev/embassy-net/git/default/index.html)       | Async embedded TCP/IP network stack | Used to serve a web interface over Wi-Fi|
 | [embassy_rp](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Access to the pheripherals | Initializing and talking to peripherals|
 | [embassy_executor](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Provides an executor for running asynchronous tasks concurrently | Execute asynchronous tasks concurrently |
 | [embassy_time](https://docs.rs/embassy-time/latest/embassy_time/) | Timekeeping, delays and timeouts | Schedule tasks to run at specific times |
-| [defmt](https://github.com/knurling-rs/defmt) | A highly efficient logging framework that targets resource-constrained devices, like microcontrollers | Prints out messages in the terminal(debugging) |
+| [defmt](https://github.com/knurling-rs/defmt) | A highly efficient logging framework that targets resource-constrained devices, like microcontrollers | Prints out messages in the terminal (debugging) |
 
-## Links
+## Links for software source code
 
 <!-- Add a few links that inspired you and that you think you will use for your project -->
 
