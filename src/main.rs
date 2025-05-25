@@ -7,12 +7,12 @@
 #![no_std]
 #![no_main]
 
-use core::{cell::RefCell, net::SocketAddr};
+use core::{cell::RefCell, net::{Ipv4Addr, SocketAddr}};
 use cyw43::JoinOptions;
 use cyw43_pio::PioSpi;
 use defmt::*;
 use embassy_executor::Spawner;
-use embassy_net::{tcp::TcpSocket, Stack, StackResources};
+use embassy_net::{tcp::TcpSocket, Ipv4Cidr, Stack, StackResources};
 use embassy_rp::{
     gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull}, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
 };
@@ -31,6 +31,7 @@ use display_interface_spi::SPIInterface;
 use embedded_hal_1::delay::{self, DelayNs};
 use embedded_io_async::Write;
 use fixed::traits::ToFixed;
+use heapless::Vec;
 use ssd1306::{
     prelude::*,
     rotation::DisplayRotation,
@@ -78,6 +79,22 @@ struct AlarmTime {
 async fn wifi_task(runner: cyw43::Runner<'static, Output<'static>, PioSpi<'static, PIO0, 0, DMA_CH0>>) -> ! {
     runner.run().await
 }
+#[embassy_executor::task]
+async fn tcp_server_task(stack: Stack<'static>){
+    let mut rx_buffer = [0; 48];
+    let mut tx_buffer = [0; 48];
+    let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
+    socket.set_timeout(None);
+
+    info!("Listening on TCP:6000...");
+        if let Err(e) = socket.accept(6000).await {
+            warn!("accept error: {:?}", e);
+        }
+    info!("Connection accepted");
+
+}
+
+
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
@@ -85,60 +102,27 @@ async fn main(spawner: Spawner) {
 
     // Init WiFi driver
     let (net_device, mut control) = embassy_lab_utils::init_wifi!(&spawner, p).await;
-
-    // Default config for dynamic IP address
-    let netconfig = embassy_net::Config::dhcpv4(Default::default());
+    
+    // Wi-Fi configuration if pico is set as host
+    control.start_ap_wpa2("pico Andrei", "andrei123", 5).await;
 
     // alternative config if pico is set as host
 
-    //  let netconfig = embassy_net::Config::ipv4_static(embassy_net::StaticConfigV4 {
-    //     address: Ipv4Cidr::new(Ipv4Address::new(169, 254, 1, 1), 16),
-    //     dns_servers: Vec::new(),
-    //     gateway: None,
-    //  });
+     let netconfig = embassy_net::Config::ipv4_static(embassy_net::StaticConfigV4 {
+        address: Ipv4Cidr::new(Ipv4Addr::new(169, 254, 1, 1), 16),
+        dns_servers: Vec::new(),
+        gateway: None,
+     });
     
     // Init network stack
     let stack = embassy_lab_utils::init_network_stack(&spawner, net_device, &RESOURCES, netconfig);
 
-    //scan access points in the proximity
-    // let mut scanner = control.scan(Default::default()).await;
-    // while let Some(bss) = scanner.next().await {
-    //     if let Ok(ssid_str) = core::str::from_utf8(&bss.ssid) {
-    //     info!("Scanned {}", ssid_str);
-    //     }
-    // }
-
-    // Wi-Fi configuration if pico is set as host
-    //control.start_ap_wpa2("raul fifa", "golf6samsarit", 5).await; 
-
-    // Wi-Fi configuration
-
-    let ssid = "AiKi";
-    let password = "AiKiDo2014BogDaNAndReI";
-    loop{
-    match control.join(&ssid, JoinOptions::new(password.as_bytes())).await {
-        Ok(_) => break,
-        Err(err) => {
-            info!("join failed with status={}", err.status);
-        }
-    }
-}
-    // Wait for DHCP, not necessary when using static IP
-    info!("waiting for DHCP...");
-    while !stack.is_config_up() {
-        Timer::after_millis(100).await;
-    }
-    info!("DHCP is now up!");
-    // info!("ip addr: {}", stack.config_v4().unwrap().address);
-
     //setting up TCP
     let mut rx_buffer = [0; 48];
     let mut tx_buffer = [0; 48];
-    //let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
-    //socket.set_timeout(None);
 
-
-
+    spawner.spawn(tcp_server_task(stack)).unwrap();
+     println!("aici");
     // SPI config
     let mut config = Config::default();
     config.frequency = 8_000_000;
@@ -505,57 +489,6 @@ pub async fn get_ntp_time(
     tx_buf: & mut [u8],
 ) -> Option<NaiveDateTime> {
     let mut socket = TcpSocket::new(stack, rx_buf, tx_buf);
-
-    if let Err(e) = socket.connect((embassy_net::IpAddress::v4(185, 199, 111, 153), 80)).await {
-        defmt::warn!("Failed to connect: {:?}", e);
-        return fallback_time();
-    }
-
-    let request = b"GET /api/timezone/Etc/UTC HTTP/1.1\r\n\
-Host: worldtimeapi.org\r\n\
-User-Agent: rp2040\r\n\
-Connection: close\r\n\r\n";
-    
-    if let Err(e) = socket.write_all(request).await {
-        defmt::warn!("Failed to send request: {:?}", e);
-        return fallback_time();
-    }
-
-    let mut response = [0u8; 1024];
-    let mut total = 0;
-    loop {
-        
-        match socket.read(&mut response[total..]).await {
-            Ok(0) => break, // EOF
-            Ok(n) => total += n,
-            Err(e) => {
-                defmt::warn!("Failed to read response: {:?}", e);
-                return fallback_time();
-            }
-        }
-}
-
-    let response_str = match core::str::from_utf8(&response[..total]) {
-        Ok(s) => s,
-        Err(_) => return fallback_time(),
-    };
-    defmt::info!("Raw response: {:?}", response_str);
-
-    if let Some(body_start) = response_str.find("\r\n\r\n") {
-    let body = &response_str[body_start + 4..];
-
-    // Extract datetime string from JSON manually (naively, not JSON parsed)
-    if let Some(pos) = body.find("\"datetime\":\"") {
-        let start = pos + 12;
-        let end = start + body[start..].find('"').unwrap_or(0);
-        let datetime_str = &body[start..end];
-
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(datetime_str) {
-            return Some(dt.naive_utc());
-        }
-    }
-}
-defmt::info!("Raw response: {:?}", response_str);
 
     fallback_time()
 }
