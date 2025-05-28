@@ -14,10 +14,10 @@ use defmt::*;
 use embassy_executor::Spawner;
 use embassy_net::{tcp::TcpSocket, Ipv4Cidr, Stack, StackResources};
 use embassy_rp::{
-    gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull}, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
+    gpio::{AnyPin, Flex, Input, Level, Output, OutputOpenDrain, Pin, Pull}, i2c_slave::Command, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
 };
 //use embassy_rp::rtc::{Rtc, Datetime};
-use embassy_sync::blocking_mutex::{raw::NoopRawMutex, Mutex};
+use embassy_sync::{blocking_mutex::{raw::{NoopRawMutex, ThreadModeRawMutex}, Mutex}, channel::Channel};
 use embassy_time::{Delay, Instant,Duration};
 use embassy_time::Timer;
 use embedded_graphics::{
@@ -31,7 +31,7 @@ use display_interface_spi::SPIInterface;
 use embedded_hal_1::delay::{self, DelayNs};
 use embedded_io_async::Write;
 use fixed::traits::ToFixed;
-use heapless::Vec;
+use heapless::{String, Vec};
 use ssd1306::{
     prelude::*,
     rotation::DisplayRotation,
@@ -55,44 +55,124 @@ use embedded_dht_rs::dht22::Dht22;
 
 //clock and time sync
 
-use chrono::{NaiveDateTime, Timelike, Datelike};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use embassy_rp::pwm::Config as ConfigPwm; 
+use embassy_sync::mutex::Mutex as mutex2; 
 
 //wifi
 const SOCK: usize = 4;
 static RESOURCES: StaticCell<StackResources<SOCK>> = StaticCell::<StackResources<SOCK>>::new();
+static SENSOR_DATA: StaticCell<mutex2<NoopRawMutex, SensorData>> = StaticCell::new();
 
-#[derive(PartialEq)]
+struct SensorData{
+    temperature:f32,
+    humidity:f32,
+}
+
+#[derive(PartialEq,Clone,Copy)]
 enum AlarmSettingState {
     Normal,
     SetHour,
     SetMinute,
     SetEnabled,
 }
+#[derive(PartialEq,Clone,Copy)]
 struct AlarmTime {
     hour: u32,
     minute: u32,
     enabled: bool,
 }
+ static ALARM_CHANNEL: Channel<ThreadModeRawMutex, (AlarmTime, AlarmSettingState), 1> = Channel::new();
 
 #[embassy_executor::task]
 async fn wifi_task(runner: cyw43::Runner<'static, Output<'static>, PioSpi<'static, PIO0, 0, DMA_CH0>>) -> ! {
     runner.run().await
 }
+
 #[embassy_executor::task]
-async fn tcp_server_task(stack: Stack<'static>){
-    let mut rx_buffer = [0; 48];
-    let mut tx_buffer = [0; 48];
-    let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
-    socket.set_timeout(None);
+async fn button_task(b1: Input<'static>, b2: Input<'static>) {
+    let mut state = AlarmSettingState::Normal;
+    let mut alarm = AlarmTime {
+        hour: 12,
+        minute: 0,
+        enabled: false,
+    };
 
-    info!("Listening on TCP:6000...");
-        if let Err(e) = socket.accept(6000).await {
-            warn!("accept error: {:?}", e);
+    loop {
+        if b1.is_low() {
+            state = match state {
+                AlarmSettingState::Normal => AlarmSettingState::SetHour,
+                AlarmSettingState::SetHour => AlarmSettingState::SetMinute,
+                AlarmSettingState::SetMinute => AlarmSettingState::SetEnabled,
+                AlarmSettingState::SetEnabled => AlarmSettingState::Normal,
+            };
         }
-    info!("Connection accepted");
 
+        if b2.is_low() {
+            match state {
+                AlarmSettingState::SetHour => alarm.hour = (alarm.hour + 1) % 24,
+                AlarmSettingState::SetMinute => alarm.minute = (alarm.minute + 1) % 60,
+                AlarmSettingState::SetEnabled => alarm.enabled = !alarm.enabled,
+                _ => {}
+            };
+        }
+
+        // Send updated alarm+state
+        ALARM_CHANNEL.send((alarm, state)).await;
+    }
 }
+
+#[embassy_executor::task]
+async fn tcp_server_task(stack: Stack<'static>, sensor_data: &'static mutex2<NoopRawMutex, SensorData>){
+    let mut rx_buffer = [0; 1024];
+    let mut tx_buffer = [0; 1024];
+
+    loop{
+        let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
+        //socket.set_timeout(Some(Duration::from_secs(25)));
+        socket.set_timeout(None);
+
+        info!("Listening on TCP:6000...");
+            if let Err(e) = socket.accept(6000).await {
+                warn!("accept error: {:?}", e);
+                continue;
+            }
+
+        info!("Connection accepted from {:?}", socket.remote_endpoint());
+
+    loop{
+
+        let mut buf = [0;4096];
+          let n = match socket.read(&mut buf).await {
+                Ok(0) => {
+                    warn!("read eof");
+                    break;
+                }
+                Ok(n) => {
+                    let msg = core::str::from_utf8(&buf[..n]).unwrap().trim();
+                    info!{"{}", msg};
+
+                    match msg {
+                        "get_data" => {
+                            let data = sensor_data.lock().await;
+                            let mut response: String<128> = String::new();
+                            core::fmt::write(&mut response, format_args!("temp: {} hum: {}\n", data.temperature, data.humidity)).unwrap();
+                            socket.write_all(response.as_bytes()).await.unwrap();
+                        }
+                         _ => {
+                            info!("{}EOL", msg);
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("{:?}", e);
+                    break;
+                }
+            };
+        }
+    }
+
+    }
 
 
 
@@ -118,11 +198,20 @@ async fn main(spawner: Spawner) {
     let stack = embassy_lab_utils::init_network_stack(&spawner, net_device, &RESOURCES, netconfig);
 
     //setting up TCP
-    let mut rx_buffer = [0; 48];
-    let mut tx_buffer = [0; 48];
+    //let mut rx_buffer = [0; 48];
+    //let mut tx_buffer = [0; 48];
 
-    spawner.spawn(tcp_server_task(stack)).unwrap();
-     println!("aici");
+    let sensor_data = SENSOR_DATA.init(mutex2::new(SensorData{
+        temperature: 0.0,
+        humidity: 0.0,
+    }));
+
+    spawner.spawn(tcp_server_task(stack,sensor_data)).unwrap();
+    
+    
+    
+    println!("aici");
+    
     // SPI config
     let mut config = Config::default();
     config.frequency = 8_000_000;
@@ -163,7 +252,12 @@ async fn main(spawner: Spawner) {
 
     //clock and first display logic
 
-     let mut current_time = get_ntp_time(stack,&mut rx_buffer,&mut tx_buffer).await.unwrap();
+     let d = NaiveDate::from_ymd_opt(2025,5,27).unwrap();
+     let t = NaiveTime::from_hms_opt(12,0,0).unwrap();
+    
+     let dt = NaiveDateTime::new(d, t);
+     let mut current_time = dt;
+   
      //let mut seconds = 0u32;
 
     //display nr 2
@@ -206,7 +300,7 @@ async fn main(spawner: Spawner) {
     let styleblue = MonoTextStyle::new(&FONT_7X13, Rgb565::BLUE);
 
     screen.clear(Rgb565::BLACK).unwrap();
-    //println!("cleared");
+    println!("cleared");
 
     //static text
 
@@ -236,8 +330,6 @@ async fn main(spawner: Spawner) {
     //configure pwm for buzzer and buttons for alarm:
 
     let config: ConfigPwm = Default::default();
-    //config.top = 4687; //for 500hz 150 000 000 / 64*freq in hz
-    //config.divider= 64_i32.to_fixed();
 
     //buttons gp6 1 and gp7 2, buzzer gp20
 
@@ -250,6 +342,8 @@ async fn main(spawner: Spawner) {
 
     let b1 = Input::new(p.PIN_6, Pull::Up);
     let b2 = Input::new(p.PIN_7, Pull::Up);
+  
+    spawner.spawn(button_task(b1, b2)).unwrap();
 
     //set alarm
 
@@ -297,23 +391,28 @@ async fn main(spawner: Spawner) {
             Text::new(&mut mode_text, Point::new(10, 60), style_oled).draw(&mut display).unwrap();
             }
     
-     // Process buttons after select
-        if b1.is_low() {
-            state = match state {
-                AlarmSettingState::Normal => AlarmSettingState::SetHour,
-                AlarmSettingState::SetHour => AlarmSettingState::SetMinute,
-                AlarmSettingState::SetMinute => AlarmSettingState::SetEnabled,
-                AlarmSettingState::SetEnabled => AlarmSettingState::Normal,
-            };
-        }
+     //Process buttons after select, this was the old way => no noise on the LCD screen
+        // if b1.is_low() {
+        //     state = match state {
+        //         AlarmSettingState::Normal => AlarmSettingState::SetHour,
+        //         AlarmSettingState::SetHour => AlarmSettingState::SetMinute,
+        //         AlarmSettingState::SetMinute => AlarmSettingState::SetEnabled,
+        //         AlarmSettingState::SetEnabled => AlarmSettingState::Normal,
+        //     };
+        // }
 
-        if b2.is_low() {
-            match state {
-                AlarmSettingState::SetHour => alarm.hour = (alarm.hour + 1) % 24,
-                AlarmSettingState::SetMinute => alarm.minute = (alarm.minute + 1) % 60,
-                AlarmSettingState::SetEnabled => alarm.enabled = !alarm.enabled,
-                _ => {}
-            }
+        // if b2.is_low() {
+        //     match state {
+        //         AlarmSettingState::SetHour => alarm.hour = (alarm.hour + 1) % 24,
+        //         AlarmSettingState::SetMinute => alarm.minute = (alarm.minute + 1) % 60,
+        //         AlarmSettingState::SetEnabled => alarm.enabled = !alarm.enabled,
+        //         _ => {}
+        //     }
+        // }
+
+        if let Ok((new_alarm, new_state)) = ALARM_CHANNEL.try_receive() {
+        alarm = new_alarm;
+        state = new_state;
         }
 
     if alarm.enabled
@@ -341,18 +440,34 @@ async fn main(spawner: Spawner) {
 
         // Re-sync every 2 hours (7200 seconds)
         if now.duration_since(last_sync).as_secs() >= 7200 {
-            if let Some(new_time) = get_ntp_time(stack,&mut rx_buffer,&mut tx_buffer).await {
-                current_time = new_time;
+                current_time = dt;
                 last_sync=Instant::now();
-            }
+            
         }
+
+    // clear RGB screen to not show noise
+    // screen.clear(Rgb565::BLACK).unwrap();
+    // println!("cleared");
+
+    // //static text
+
+    // Text::new("Temp.   :", Point::new(5, 10), stylered)
+    //     .draw(&mut screen)
+    //     .unwrap();
+
+    // Text::new("Humidity:", Point::new(5, 30), styleblue)
+    //     .draw(&mut screen)
+    //     .unwrap();
+
 
     match dht22.read() {
         Ok(r) => {
             info!("🌡️ Temp: {}°C, 💧 Humidity: {}%", r.temperature, r.humidity);
 
-    //clear display
-    //screen.clear(Rgb565::BLACK).unwrap();
+            let mut data = sensor_data.lock().await;
+            data.temperature = r.temperature;
+            data.humidity = r.humidity;
+
     if r.temperature <= 20.0{
 
         Rectangle::new(Point::new(80, 0), Size::new(50, 50))
@@ -375,7 +490,7 @@ async fn main(spawner: Spawner) {
         .unwrap();
     }
 
-    //pt umiditate
+    //for humidity
 
     if r.humidity <= 20.0{
 
@@ -483,25 +598,8 @@ for x in 1..HISTORY_LEN {
 
 }
 
-pub async fn get_ntp_time(
-    stack: Stack<'_>,
-    rx_buf: & mut [u8],
-    tx_buf: & mut [u8],
-) -> Option<NaiveDateTime> {
-    let mut socket = TcpSocket::new(stack, rx_buf, tx_buf);
-
-    fallback_time()
-}
-
-fn fallback_time() -> Option<NaiveDateTime> {
-    defmt::warn!("Using fallback time.");
-    Some(
-        chrono::NaiveDate::from_ymd_opt(2025, 5, 15)?
-            .and_hms_opt(12, 0, 0)?,
-    )
-}
-
 async fn play_tone(pwm: &mut Pwm<'_>, freq: u32, duration_ms: u64) {
+    //config.top = 4687 for 500hz else 150 000 000 / 64*freq in hz if using divider
     let clock = 150_000_000u32;
     let top = clock / freq;
     let mut config: ConfigPwm = Default::default();

@@ -9,6 +9,8 @@ This project is built using the Raspberry Pi Pico 2W, capable of displaying the 
 
 The device fetches accurate time from the internet / local hosted website every 2 hours, and offers a web interface for synchronizing the clcok and monitoring the temperature/humidity data over a longer period of time. Alarms can be heard through an active buzzer placed on the breadboard producing 3 different pithed sounds over the span of 3 seconds.
 
+In order to use the website, connect your laptop with the locally hosted application from the website folder to the pico's network. The ssid is pico Andrei and password is andrei123.
+
 A user can set an alarm by using the 2 buttons present near the screen that shows the time. The first button is used to enter/exit alarm modes:
 - default: nothing alarm related appears on the screen
 - set hour: sets the alarm hour
@@ -56,6 +58,8 @@ A user can set an alarm by using the 2 buttons present near the screen that show
 
 ## Software
 
+The project is entirely coded in embassy rust. It uses additional functions, crates and libraries, asynchronous tasks, a struct and an enum.
+
 | Library | Description | Usage |
 |---------|-------------|-------|
 |[ssd1306](https://crates.io/crates/ssd1306)| Crate to interface with SSD1306 OLED display | Control the display |
@@ -66,6 +70,7 @@ A user can set an alarm by using the 2 buttons present near the screen that show
 | [pwm](https://docs.embassy.dev/embassy-rp/git/rp235xb/pwm/index.html)       | PWM module | For controlling the active buzzer on a precise tone in HZ |
 | [cyw43](https://docs.rs/cyw43/latest/cyw43/)       | Driver for the CYW43 Wi-Fi chip on the Pico W | Support for wi-fi station mode and AP mode as well as bluetooth support |
 | [heapless](https://github.com/rust-dd/embedded-dht-rs)       | Fixed-capacity collections for no_std | Used for String buffers and messaging, can be instantiated in a static variable|
+| [chrono](https://github.com/chronotope/chrono)       | Timezone-aware date and time handling | Used for the clock and the alarm in order to keep track of time accurately |
 | [embassy_net](https://docs.embassy.dev/embassy-net/git/default/index.html)       | Async embedded TCP/IP network stack | Used to serve a web interface over Wi-Fi|
 | [embassy_rp](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Access to the pheripherals | Initializing and talking to peripherals|
 | [embassy_executor](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Provides an executor for running asynchronous tasks concurrently | Execute asynchronous tasks concurrently |
@@ -82,5 +87,3 @@ A user can set an alarm by using the 2 buttons present near the screen that show
 4. [Embedded-graphics examples](https://github.com/embedded-graphics/examples)
 5. [Simple rust examples with pico](https://pico.implrust.com/index.html)
 
-
-...
