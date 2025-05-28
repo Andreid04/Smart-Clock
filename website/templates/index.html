@@ -2,13 +2,18 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Pico Sensor Dashboard</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <title>Sensor Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
-    <h1>Raspberry Pi Pico Sensor Data</h1>
-    <p><strong>Temperature:</strong> {{ temp or 'N/A' }} °C</p>
-    <p><strong>Humidity:</strong> {{ hum or 'N/A' }} %</p>
-    <p><strong>Last Updated:</strong> {{ updated or 'Never' }}</p>
+    <h1>🌡️ Real-Time Sensor Dashboard</h1>
+
+    <p><strong>Temperature:</strong> <span id="temp">--</span> °C</p>
+    <p><strong>Humidity:</strong> <span id="hum">--</span> %</p>
+
+    <canvas id="tempChart" width="600" height="200"></canvas>
+    <canvas id="humChart" width="600" height="200"></canvas>
+
+    <script src="{{ url_for('static', filename='script2.js') }}"></script>
 </body>
 </html>

@@ -1,30 +1,52 @@
-from flask import Flask, render_template, request
-import datetime
+from flask import Flask, render_template, jsonify
+import socket
+import threading
+import time
+from datetime import datetime
 
 app = Flask(__name__)
 
-# Store values sent from Pico
-latest_temp = None
-latest_hum = None
-last_updated = None
+sensor_data = {"temp": None, "hum": None}
+data_log = []
 
-@app.route('/')
+PICO_IP = "169.254.1.1"
+PICO_PORT = 6000
+
+def fetch_sensor_data():
+    while True:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(None)
+                s.connect((PICO_IP, PICO_PORT))
+                s.sendall(b"get_data\n")
+                data = s.recv(1024).decode("utf-8").strip()
+                print(f"Received: {data}")
+                if "temp" in data and "hum" in data:
+                    parts = data.replace("temp:", "").replace("hum:", "").split()
+                    temp = float(parts[0])
+                    hum = float(parts[1])
+                    sensor_data["temp"] = temp
+                    sensor_data["hum"] = hum
+
+                    now = datetime.now().strftime("%H:%M:%S")
+                    data_log.append({"time": now, "temp": temp, "hum": hum})
+                    data_log[:] = data_log[-100:]  # Keep only last 100 entries
+        except Exception as e:
+            print(f"Error fetching data: {e}")
+        time.sleep(2)
+
+@app.route("/")
 def index():
-    return render_template(
-        'index.html',
-        temp=latest_temp,
-        hum=latest_hum,
-        updated=last_updated
-    )
+    return render_template("index.html")
 
-@app.route('/update', methods=['POST'])
-def update():
-    global latest_temp, latest_hum, last_updated
-    data = request.json
-    latest_temp = data.get('temperature')
-    latest_hum = data.get('humidity')
-    last_updated = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    return {'status': 'ok'}
+@app.route("/api/data")
+def api_data():
+    return jsonify({
+        "temp": sensor_data["temp"],
+        "hum": sensor_data["hum"],
+        "log": data_log
+    })
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
+if __name__ == "__main__":
+    threading.Thread(target=fetch_sensor_data, daemon=True).start()
+    app.run(debug=True)
