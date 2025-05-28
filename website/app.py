@@ -12,6 +12,22 @@ data_log = []
 PICO_IP = "169.254.1.1"
 PICO_PORT = 6000
 
+# Send time to Pico using TCP
+def send_time_to_pico(retry_delay=5):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    attempt = 1
+    while True:
+        try:
+            with socket.create_connection((PICO_IP, PICO_PORT), timeout=None) as s:
+                s.sendall(b"get_time\n")
+                s.sendall(now.encode())
+            print(f"[✓] Time sync successful on attempt {attempt}: {now}")
+            break
+        except Exception as e:
+            print(f"[!] Attempt {attempt} failed to sync time: {e}")
+            attempt += 1
+            time.sleep(retry_delay)
+    
 def fetch_sensor_data():
     while True:
         try:
@@ -35,6 +51,16 @@ def fetch_sensor_data():
             print(f"Error fetching data: {e}")
         time.sleep(2)
 
+# Sync time every 2 hours
+def auto_time_sync():
+    time.sleep(10)
+    print("[⏳] Performing initial time sync...")
+    send_time_to_pico()  # Sync at app start
+    while True:
+        time.sleep(7200)  # 2 hours
+        print("[🕒] Performing scheduled time sync...")
+        send_time_to_pico()
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -49,16 +75,9 @@ def api_data():
 
 @app.route("/api/sync_time")
 def sync_time():
-    try:
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with socket.create_connection((PICO_IP, PICO_PORT), timeout=None) as s:
-            s.sendall(b"get_time\n")
-            s.sendall(now.encode())
-        return jsonify({"status": "ok", "time_sent": now})
-    except Exception as e:
-        print("Error sending time:", e)
-        return jsonify({"status": "error", "message": str(e)})
+    return jsonify(send_time_to_pico())
 
 if __name__ == "__main__":
     threading.Thread(target=fetch_sensor_data, daemon=True).start()
+    threading.Thread(target=auto_time_sync, daemon=True).start()
     app.run(debug=True)
