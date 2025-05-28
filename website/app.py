@@ -47,6 +47,18 @@ def api_data():
         "log": data_log
     })
 
+@app.route("/api/sync_time")
+def sync_time():
+    try:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with socket.create_connection((PICO_IP, PICO_PORT), timeout=None) as s:
+            s.sendall(b"get_time\n")
+            s.sendall(now.encode())
+        return jsonify({"status": "ok", "time_sent": now})
+    except Exception as e:
+        print("Error sending time:", e)
+        return jsonify({"status": "error", "message": str(e)})
+
 if __name__ == "__main__":
     threading.Thread(target=fetch_sensor_data, daemon=True).start()
     app.run(debug=True)

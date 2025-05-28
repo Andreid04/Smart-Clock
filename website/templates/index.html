@@ -10,7 +10,15 @@
 
     <p><strong>Temperature:</strong> <span id="temp">--</span> °C</p>
     <p><strong>Humidity:</strong> <span id="hum">--</span> %</p>
-
+    <br>
+    <button onclick="syncTime()">🔄 Sync Time</button>
+        <script>
+        function syncTime() {
+            fetch("/api/sync_time").then(res => res.json()).then(data => {
+                alert("Time sync: " + data.status + " (" + data.time_sent + ")");
+            });
+        }
+        </script>
     <canvas id="tempChart" width="600" height="200"></canvas>
     <canvas id="humChart" width="600" height="200"></canvas>
 
