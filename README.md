@@ -7,7 +7,9 @@ A smart clock with an alarm, display, web control and temperature/humidity monit
 
 This project is built using the Raspberry Pi Pico 2W, capable of displaying the current time and date on a small OLED display, and live temperature/humidity data on another small LCD display that also shows a real-time graph of both temperature and humidity. The current temperature and humidity also change color depending on their value. 
 
-The device fetches accurate time from the internet / local hosted website every 2 hours, and offers a web interface for synchronizing the clcok and monitoring the temperature/humidity data over a longer period of time. Alarms can be heard through an active buzzer placed on the breadboard producing 3 different pithed sounds over the span of 3 seconds.
+The device fetches accurate time from the internet / local hosted website every 2 hours, and offers a web interface for synchronizing the clock and monitoring the temperature/humidity data over a longer period of time through a graph. Alarms can be heard through an active buzzer placed on the breadboard producing 3 different pithed sounds over the span of 3 seconds.
+
+![graph](./images/graph.webp)
 
 In order to use the website, connect your laptop with the locally hosted application from the website folder to the pico's network. The ssid is pico Andrei and password is andrei123.
 
@@ -17,6 +19,7 @@ A user can set an alarm by using the 2 buttons present near the screen that show
 - set minute: sets the alarm minute at which it will trigger
 - toggle alarm on/off: if off the alarm will not be triggered at the specified time
 
+The second button increments the alarm hour/ minute /toggle functionality.
 
 ## Architecture 
 
@@ -53,7 +56,7 @@ A user can set an alarm by using the 2 buttons present near the screen that show
 - **12V power supply** terminated to a barrel jack feeding the HW131 power supply that outputs regulated 3.3V and 5V DC. (I only use 3.3V for this project).
 - **2x buttons with resistors** for setting an alarm on the clock. Both buttons are connected to the 3.3v rail with 10k ohms pull-up resistors.
 
-![harware_image](/images/harware_image.webp)
+![hardware_image](./images/progress3.webp)
 
 
 ## Software
@@ -75,6 +78,9 @@ The project is entirely coded in embassy rust. It uses additional functions, cra
 | [embassy_rp](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Access to the pheripherals | Initializing and talking to peripherals|
 | [embassy_executor](https://docs.embassy.dev/embassy-rp/git/rp235xb/index.html) | Provides an executor for running asynchronous tasks concurrently | Execute asynchronous tasks concurrently |
 | [embassy_time](https://docs.rs/embassy-time/latest/embassy_time/) | Timekeeping, delays and timeouts | Schedule tasks to run at specific times |
+| [embassy-sync](https://crates.io/crates/embassy-sync) | Async synchronization primitives | Used for Mutex in screens and sharing data through TCP |
+| [display-interface-spi](https://crates.io/crates/display-interface-spi) | SPI display abstraction | Facilitates SPI communication between spi screens and device |
+| [static-cell](https://crates.io/crates/static-cell) | Safe static memory allocator | Used to initialize and store static data |
 | [defmt](https://github.com/knurling-rs/defmt) | A highly efficient logging framework that targets resource-constrained devices, like microcontrollers | Prints out messages in the terminal (debugging) |
 
 ## Links for software source code

@@ -14,23 +14,21 @@ use defmt::*;
 use embassy_executor::Spawner;
 use embassy_net::{tcp::TcpSocket, Ipv4Cidr, Stack, StackResources};
 use embassy_rp::{
-    gpio::{AnyPin, Flex, Input, Level, Output, OutputOpenDrain, Pin, Pull}, i2c_slave::Command, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
+    gpio::{Input, Level, Output, OutputOpenDrain, Pull}, peripherals::*, pwm::{Pwm, SetDutyCycle}, spi::{Config, Spi}
 };
 //use embassy_rp::rtc::{Rtc, Datetime};
 use embassy_sync::{blocking_mutex::{raw::{NoopRawMutex, ThreadModeRawMutex}, Mutex}, channel::Channel};
 use embassy_time::{Delay, Instant,Duration};
 use embassy_time::Timer;
 use embedded_graphics::{
-    mono_font::{ascii::{FONT_6X10, FONT_7X13, FONT_9X15}, MonoTextStyle},
+    mono_font::ascii::{FONT_6X10, FONT_9X15},
     pixelcolor::BinaryColor,
     prelude::*,
-    text::Text,
 };
 
 use display_interface_spi::SPIInterface;
-use embedded_hal_1::delay::{self, DelayNs};
+use embedded_hal_1::delay::{DelayNs};
 use embedded_io_async::Write;
-use fixed::traits::ToFixed;
 use heapless::{String, Vec};
 use ssd1306::{
     prelude::*,
@@ -55,7 +53,7 @@ use embedded_dht_rs::dht22::Dht22;
 
 //clock and time sync
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use embassy_rp::pwm::Config as ConfigPwm; 
 use embassy_sync::mutex::Mutex as mutex2; 
 
@@ -143,7 +141,7 @@ async fn tcp_server_task(stack: Stack<'static>, sensor_data: &'static mutex2<Noo
     loop{
 
         let mut buf = [0;4096];
-          let n = match socket.read(&mut buf).await {
+          let _n = match socket.read(&mut buf).await {
                 Ok(0) => {
                     warn!("read eof");
                     break;
@@ -196,10 +194,6 @@ async fn main(spawner: Spawner) {
     
     // Init network stack
     let stack = embassy_lab_utils::init_network_stack(&spawner, net_device, &RESOURCES, netconfig);
-
-    //setting up TCP
-    //let mut rx_buffer = [0; 48];
-    //let mut tx_buffer = [0; 48];
 
     let sensor_data = SENSOR_DATA.init(mutex2::new(SensorData{
         temperature: 0.0,
@@ -355,7 +349,7 @@ async fn main(spawner: Spawner) {
     let style_oled2 = MonoTextStyle::new(&FONT_9X15, BinaryColor::On);
     
     //update time based on actual elapsed time in the loop
-    //let mut rtc = Rtc::new(p.RTC);
+    
     let mut last_update = Instant::now();
     let mut last_sync = Instant::now();
 
@@ -367,8 +361,7 @@ async fn main(spawner: Spawner) {
     let elapsed = now - last_update;
 
     //Delay.delay_ms(1000);
-    //buttons logic for changing the alarm de adaugat!!!!
-     
+
     let mut mode_text: String<32> = String::new();
     let mut alarm_text: String<32> = String::new();
     let mut time_string: String<16> = String::new();
@@ -423,7 +416,6 @@ async fn main(spawner: Spawner) {
         play_tone(&mut buzzer, 50, 1000).await;
         play_tone(&mut buzzer, 100, 1000).await;
         play_tone(&mut buzzer, 200, 1000).await;
-        //current_time = current_time + chrono::Duration::seconds(3);
     }
 
     core::fmt::write(&mut time_string, format_args!("{:02}:{:02}:{:02}", current_time.hour(), current_time.minute(), current_time.second())).unwrap(); 
@@ -444,20 +436,6 @@ async fn main(spawner: Spawner) {
                 last_sync=Instant::now();
             
         }
-
-    // clear RGB screen to not show noise
-    // screen.clear(Rgb565::BLACK).unwrap();
-    // println!("cleared");
-
-    // //static text
-
-    // Text::new("Temp.   :", Point::new(5, 10), stylered)
-    //     .draw(&mut screen)
-    //     .unwrap();
-
-    // Text::new("Humidity:", Point::new(5, 30), styleblue)
-    //     .draw(&mut screen)
-    //     .unwrap();
 
 
     match dht22.read() {
@@ -514,7 +492,7 @@ async fn main(spawner: Spawner) {
         .unwrap();
     }
 
-    //clean doar la grafic
+    //clear only for graphical interface
 
     Rectangle::new(Point::new(0, 40), Size::new(160, 88))
         .into_styled(PrimitiveStyle::with_fill(Rgb565::CSS_GRAY))
