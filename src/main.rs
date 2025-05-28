@@ -81,6 +81,7 @@ struct AlarmTime {
     enabled: bool,
 }
  static ALARM_CHANNEL: Channel<ThreadModeRawMutex, (AlarmTime, AlarmSettingState), 1> = Channel::new();
+ static TIME_CHANNEL: Channel<ThreadModeRawMutex, NaiveDateTime,1> = Channel::new();
 
 #[embassy_executor::task]
 async fn wifi_task(runner: cyw43::Runner<'static, Output<'static>, PioSpi<'static, PIO0, 0, DMA_CH0>>) -> ! {
@@ -156,6 +157,20 @@ async fn tcp_server_task(stack: Stack<'static>, sensor_data: &'static mutex2<Noo
                             let mut response: String<128> = String::new();
                             core::fmt::write(&mut response, format_args!("temp: {} hum: {}\n", data.temperature, data.humidity)).unwrap();
                             socket.write_all(response.as_bytes()).await.unwrap();
+                        }
+                        "get_time" => {
+                            use chrono::NaiveDateTime;
+
+                            // Read the time string from socket
+                            let mut buf = [0u8; 64];
+                            let n = socket.read(&mut buf).await.unwrap_or(0);
+                            if let Ok(time_str) = core::str::from_utf8(&buf[..n]) {
+                                if let Ok(parsed_time) = NaiveDateTime::parse_from_str(time_str.trim(), "%Y-%m-%d %H:%M:%S") {
+                                    TIME_CHANNEL.send(parsed_time).await;
+                                } else {
+                                    warn!("Failed to parse time string: {}", time_str);
+                                }
+                            }
                         }
                          _ => {
                             info!("{}EOL", msg);
@@ -251,8 +266,11 @@ async fn main(spawner: Spawner) {
     
      let dt = NaiveDateTime::new(d, t);
      let mut current_time = dt;
-   
-     //let mut seconds = 0u32;
+
+     //get the time from server, not hard coded
+    if let Ok(new_time) = TIME_CHANNEL.try_receive() {
+        current_time=new_time;
+        }
 
     //display nr 2
 
@@ -351,9 +369,7 @@ async fn main(spawner: Spawner) {
     //update time based on actual elapsed time in the loop
     
     let mut last_update = Instant::now();
-    let mut last_sync = Instant::now();
-
-    //use rtc to update the clock!!!!
+    //let mut last_sync = Instant::now();
 
    loop {
 
@@ -430,13 +446,11 @@ async fn main(spawner: Spawner) {
         //add a delay
         Timer::after(Duration::from_millis(400)).await;
 
-        // Re-sync every 2 hours (7200 seconds)
-        if now.duration_since(last_sync).as_secs() >= 7200 {
-                current_time = dt;
-                last_sync=Instant::now();
-            
-        }
 
+        //update time from the server which also handles the 2 hour time update logic
+        if let Ok(new_time) = TIME_CHANNEL.try_receive() {
+        current_time=new_time;
+        }
 
     match dht22.read() {
         Ok(r) => {
